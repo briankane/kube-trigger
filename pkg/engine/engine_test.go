@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -723,4 +724,28 @@ func TestARefusedWatchIsWaiting(t *testing.T) {
 	}, wait, tick)
 	forbidden.Store(false)
 	require.Eventually(t, func() bool { return f.engine.Status(o)[0].Waiting == "" }, 10*time.Second, tick, "cleared once a list succeeds")
+}
+
+// A refused watch is Waiting too, and a watch that starts clears it, since an
+// informer may start with a watch rather than a list.
+func TestARefusedWatchCallIsWaiting(t *testing.T) {
+	f := newFixture(t, Options{})
+	var forbidden atomic.Bool
+	forbidden.Store(true)
+	f.cli.PrependWatchReactor("configmaps", func(clienttesting.Action) (bool, watch.Interface, error) {
+		if forbidden.Load() {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no RBAC"))
+		}
+		return false, nil, nil
+	})
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{{
+		Name: "on-settings", Action: &recorder{},
+		Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "ConfigMap", Namespace: "shop"}},
+	}}))
+	require.Eventually(t, func() bool {
+		return strings.Contains(f.engine.Status(o)[0].Waiting, "forbidden")
+	}, wait, tick)
+	forbidden.Store(false)
+	require.Eventually(t, func() bool { return f.engine.Status(o)[0].Waiting == "" }, 15*time.Second, tick, "cleared once a watch starts")
 }

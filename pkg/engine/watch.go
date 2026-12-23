@@ -70,8 +70,8 @@ type sharedWatch struct {
 	cancel   context.CancelFunc
 	byNS     map[string]map[*subscription]struct{}
 	count    int
-	// failing is why the watch's last list failed, such as RBAC refusing it;
-	// empty once one succeeds.
+	// failing is why the watch's last list or watch call failed, such as RBAC
+	// refusing it; empty once one succeeds. An informer may start with either.
 	failing string
 }
 
@@ -180,8 +180,8 @@ func (p *watchPool) waiting(s *subscription) string {
 	return ""
 }
 
-// listed records the result of one of w's lists, and tells its subscriptions
-// when that changes what they wait on.
+// listed records the result of one of w's list or watch calls, and tells its
+// subscriptions when that changes what they wait on.
 func (p *watchPool) listed(w *sharedWatch, err error) {
 	failing := ""
 	if err != nil {
@@ -281,7 +281,9 @@ func (p *watchPool) newWatch(key watchKey) (*sharedWatch, error) {
 			return list, err
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
-			return res.Watch(clusterCtx(ctx), o)
+			wi, err := res.Watch(clusterCtx(ctx), o)
+			p.listed(w, err)
+			return wi, err
 		},
 	}, cli)
 	inf := cache.NewSharedIndexInformer(lw, &unstructured.Unstructured{}, 0, cache.Indexers{})
