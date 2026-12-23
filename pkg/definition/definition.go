@@ -16,7 +16,8 @@ limitations under the License.
 SPDX-License-Identifier: Apache-2.0
 */
 
-// Package definition reads the templates of ActionDefinitions.
+// Package definition reads the templates of ActionDefinitions and
+// TriggerDefinitions.
 package definition
 
 import (
@@ -29,10 +30,10 @@ import (
 	corev1alpha1 "github.com/kubevela/kube-trigger/api/core/v1alpha1"
 )
 
-// Namespace is where ActionDefinitions are read from.
+// Namespace is where definitions are read from.
 const Namespace = "vela-system"
 
-// mainTemplate is the template an ActionDefinition runs.
+// mainTemplate is the template a definition runs.
 const mainTemplate = "main.cue"
 
 // LoadAction returns the main template of the ActionDefinition called name.
@@ -47,6 +48,22 @@ func LoadAction(ctx context.Context, cli client.Reader, name string) (string, er
 	t, ok := def.Spec.Templates[mainTemplate]
 	if !ok {
 		return "", fmt.Errorf("ActionDefinition %s has no %s", name, mainTemplate)
+	}
+	return t, nil
+}
+
+// LoadTrigger returns the main template of the TriggerDefinition called name.
+func LoadTrigger(ctx context.Context, cli client.Reader, name string) (string, error) {
+	def := &corev1alpha1.TriggerDefinition{}
+	if err := cli.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: name}, def); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("no TriggerDefinition %s in %s", name, Namespace)
+		}
+		return "", err
+	}
+	t, ok := def.Spec.Templates[mainTemplate]
+	if !ok {
+		return "", fmt.Errorf("TriggerDefinition %s has no %s", name, mainTemplate)
 	}
 	return t, nil
 }

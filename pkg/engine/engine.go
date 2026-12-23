@@ -101,6 +101,17 @@ func recorded(spec Trigger) TriggerStatus {
 	return st
 }
 
+// observe records a Shaper's output, saying whether it differs from the last.
+func (t *trigger) observe(out map[string]interface{}) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if reflect.DeepEqual(t.status.Observed, out) {
+		return false
+	}
+	t.status.Observed = out
+	return true
+}
+
 func (t *trigger) setObserved(data map[string]interface{}) {
 	t.mu.Lock()
 	t.status.Observed = data
@@ -285,6 +296,30 @@ func (e *Engine) validate(t Trigger) (*compiledFilter, error) {
 func Check(t Trigger) error {
 	_, err := check(t)
 	return err
+}
+
+// shapeAndMatch runs a source's Shaper, then the filter, over c. observe takes
+// an output the Shaper gives.
+func shapeAndMatch(ctx context.Context, shape Shaper, f *compiledFilter, c map[string]interface{},
+	observe func(map[string]interface{})) (bool, error) {
+	if shape != nil {
+		s, err := shape.Shape(ctx, c)
+		if err != nil {
+			return false, fmt.Errorf("source: %w", err)
+		}
+		if s.Output != nil {
+			c["output"] = s.Output
+			observe(s.Output)
+		}
+		if !s.Fire {
+			return false, nil
+		}
+	}
+	kept, err := f.match(ctx, c)
+	if err != nil {
+		return false, fmt.Errorf("filter: %w", err)
+	}
+	return kept, nil
 }
 
 func check(t Trigger) (*compiledFilter, error) {
@@ -475,9 +510,13 @@ func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{})
 	if stopped {
 		return
 	}
-	kept, err := f.match(ctx, c)
+	kept, err := shapeAndMatch(ctx, spec.Shape, f, c, func(out map[string]interface{}) {
+		if t.observe(out) {
+			e.changed(t.owner)
+		}
+	})
 	if err != nil {
-		e.logger.Errorf("trigger %s of %s: filter: %s", t.name, t.owner, err)
+		e.logger.Errorf("trigger %s of %s: %s", t.name, t.owner, err)
 	}
 	if !kept {
 		return

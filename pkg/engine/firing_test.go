@@ -248,3 +248,58 @@ func TestASerialTriggerKeepsTheOrderOfItsEvents(t *testing.T) {
 		require.Equal(t, n, got[n], "event %d ran out of order", n)
 	}
 }
+
+type shapeFunc func(c map[string]interface{}) (Shaped, error)
+
+func (f shapeFunc) Shape(_ context.Context, c map[string]interface{}) (Shaped, error) { return f(c) }
+
+// A source's Shaper decides which events fire, and what the trigger records,
+// whether it fires or not; the filter and action read its output.
+func TestAShaperDecidesAndRecords(t *testing.T) {
+	f := newFixture(t, Options{})
+	o := Owner{Kind: "Application", Namespace: "a", Name: "app"}
+	var mu sync.Mutex
+	var seen []interface{}
+	record := ActionFunc(func(_ context.Context, ev Event) error {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, ev.Context["output"].(map[string]interface{})["n"])
+		return nil
+	})
+	tr := ownerTrigger("shaped", nil, record)
+	tr.Shape = shapeFunc(func(c map[string]interface{}) (Shaped, error) {
+		n := c["data"].(map[string]interface{})["n"].(int)
+		return Shaped{Fire: n%2 == 0, Output: map[string]interface{}{"n": n * 10}}, nil
+	})
+	tr.Filter = `context.output.n != 40`
+	require.NoError(t, f.engine.Sync(o, []Trigger{tr}))
+	for n := 0; n < 6; n++ {
+		f.engine.Emit(o, "application", "running", map[string]interface{}{"n": n})
+	}
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	require.Equal(t, []interface{}{0, 20}, seen, "odd events do not fire, and the filter drops 40")
+	mu.Unlock()
+	require.Equal(t, map[string]interface{}{"n": 50}, f.engine.Status(o)[0].Observed, "the last output, though it did not fire")
+}
+
+func TestEvaluateRunsTheShaper(t *testing.T) {
+	tr := ownerTrigger("shaped", nil, ActionFunc(func(context.Context, Event) error { return nil }))
+	tr.Shape = shapeFunc(func(map[string]interface{}) (Shaped, error) {
+		return Shaped{Fire: true, Output: map[string]interface{}{"tag": "1.2.0"}}, nil
+	})
+	tr.Filter = `context.output.tag == "1.2.0"`
+	res, err := Evaluate(context.Background(), tr, Input{Owner: &OwnerInput{Event: "running"}})
+	require.NoError(t, err)
+	require.True(t, res.Fires)
+	require.Equal(t, map[string]interface{}{"tag": "1.2.0"}, res.Output)
+
+	tr.Shape = shapeFunc(func(map[string]interface{}) (Shaped, error) { return Shaped{}, errors.New("no registry") })
+	_, err = Evaluate(context.Background(), tr, Input{Owner: &OwnerInput{Event: "running"}})
+	require.ErrorContains(t, err, "source: no registry")
+}

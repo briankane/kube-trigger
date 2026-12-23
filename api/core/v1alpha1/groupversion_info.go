@@ -40,7 +40,7 @@ var (
 )
 
 func addKnownTypes(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &ActionDefinition{}, &ActionDefinitionList{})
+	s.AddKnownTypes(GroupVersion, &ActionDefinition{}, &ActionDefinitionList{}, &TriggerDefinition{}, &TriggerDefinitionList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

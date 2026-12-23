@@ -54,6 +54,9 @@ type Trigger struct {
 	// Name is unique within its owner.
 	Name   string
 	Source Source
+	// Shape, from a source's definition, runs over each event's context
+	// before the filter. Nil lets every event through as the source gave it.
+	Shape Shaper
 	// Filter is a CUE expression, or a CEL one written $( ), over the event's
 	// context. Empty lets every event through.
 	Filter string
@@ -172,6 +175,20 @@ type Event struct {
 	Context map[string]interface{}
 }
 
+// Shaper is a source definition's say over each of its events.
+type Shaper interface {
+	Shape(ctx context.Context, c map[string]interface{}) (Shaped, error)
+}
+
+// Shaped is what a Shaper decided about one event.
+type Shaped struct {
+	// Fire passes the event on to the filter.
+	Fire bool
+	// Output, when set, is the event's context.output and the trigger's
+	// Observed, whether it fires or not.
+	Output map[string]interface{}
+}
+
 // Action runs when a trigger fires. Run is called from the executor, so it
 // may block until it is done or ctx ends.
 type Action interface {
@@ -203,7 +220,8 @@ type TriggerStatus struct {
 	LastResult Result
 	LastError  string
 	NextFire   *time.Time
-	// Observed is what a poll source last found, for an owner it allows.
+	// Observed is what a poll source last found, for an owner it allows, or
+	// the last output its Shaper gave.
 	Observed map[string]interface{}
 	// Waiting says why the trigger cannot fire yet, such as a kind that is not
 	// installed; empty when it is watching.

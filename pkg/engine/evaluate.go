@@ -80,6 +80,8 @@ type Evaluation struct {
 	Fires bool
 	// Skipped says why the event never reached the filter; empty when it did.
 	Skipped string
+	// Output is what the source's Shaper gave, if it has one.
+	Output map[string]interface{}
 }
 
 // Evaluate runs t over one event as the engine would, without a cluster: the
@@ -126,8 +128,8 @@ func Evaluate(ctx context.Context, t Trigger, in Input) (Evaluation, error) {
 	if err != nil || res.Skipped != "" {
 		return res, err
 	}
-	if res.Fires, err = f.match(ctx, res.Context); err != nil {
-		return res, fmt.Errorf("trigger %s: filter: %w", t.Name, err)
+	if res.Fires, err = shapeAndMatch(ctx, t.Shape, f, res.Context, func(o map[string]interface{}) { res.Output = o }); err != nil {
+		return res, fmt.Errorf("trigger %s: %w", t.Name, err)
 	}
 	return res, nil
 }

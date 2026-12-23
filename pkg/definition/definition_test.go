@@ -56,3 +56,18 @@ func TestLoadAction(t *testing.T) {
 	_, err = LoadAction(ctx, cli, "trigger-action-record-event")
 	require.Error(t, err, "the old prefixed name is not looked for")
 }
+
+func TestLoadTrigger(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, corev1alpha1.AddToScheme(scheme))
+	cli := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1alpha1.TriggerDefinition{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "oci"},
+			Spec: corev1alpha1.TriggerDefinitionSpec{Templates: map[string]string{"main.cue": "poll: {}"}}},
+		def(Namespace, "record-event", map[string]string{"main.cue": "parameter: {}"}),
+	).Build()
+	got, err := LoadTrigger(context.Background(), cli, "oci")
+	require.NoError(t, err)
+	require.Equal(t, "poll: {}", got)
+	_, err = LoadTrigger(context.Background(), cli, "record-event")
+	require.ErrorContains(t, err, "no TriggerDefinition record-event", "an action is not a trigger")
+}
