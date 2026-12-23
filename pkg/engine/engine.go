@@ -443,8 +443,8 @@ func (e *Engine) stop(t *trigger) {
 	t.mu.Unlock()
 }
 
-func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj metav1.Object, changed map[string]interface{}) {
-	c := watchContext(typ, s.cluster, obj, changed)
+func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj, old metav1.Object, changed map[string]interface{}) {
+	c := watchContext(typ, s.cluster, obj, old, changed)
 	t := s.t
 	t.mu.Lock()
 	window, shaped := t.spec.Debounce, t.spec.Shape != nil

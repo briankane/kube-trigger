@@ -208,7 +208,11 @@ func evaluateResource(t Trigger, src ResourceSource, in ResourceInput, keepSecre
 	if !s.matches(in.Type, obj) {
 		return Evaluation{Skipped: "the source's name, labels or events leave it out"}, nil
 	}
-	return Evaluation{Context: watchContext(in.Type, cluster, obj, changed)}, nil
+	var was metav1.Object
+	if in.Type == rwtypes.EventTypeUpdate {
+		was = old
+	}
+	return Evaluation{Context: watchContext(in.Type, cluster, obj, was, changed)}, nil
 }
 
 func evaluatePoll(src PollSource, in PollInput) Evaluation {
@@ -245,7 +249,9 @@ func (s OwnerSource) fires(event string) bool {
 	return false
 }
 
-func watchContext(typ rwtypes.EventType, cluster string, obj metav1.Object, changed map[string]interface{}) map[string]interface{} {
+// watchContext is a watch event's context; an update's carries old, the object
+// as it was, and changed, the merge patch from it.
+func watchContext(typ rwtypes.EventType, cluster string, obj, old metav1.Object, changed map[string]interface{}) map[string]interface{} {
 	c := map[string]interface{}{
 		"sourceType": SourceTypeResourceWatcher,
 		"event":      rwtypes.Event{Type: typ, Cluster: cluster},
@@ -254,6 +260,9 @@ func watchContext(typ rwtypes.EventType, cluster string, obj metav1.Object, chan
 	}
 	if changed != nil {
 		c["changed"] = changed
+	}
+	if old != nil {
+		c["old"] = old
 	}
 	return c
 }

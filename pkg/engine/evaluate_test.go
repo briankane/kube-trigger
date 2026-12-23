@@ -244,3 +244,35 @@ func TestEvaluateNeedsTheEventItsSourceMakes(t *testing.T) {
 	_, err = Evaluate(context.Background(), owner, Input{Owner: &OwnerInput{Event: "running", Data: map[string]interface{}{}}})
 	require.ErrorContains(t, err, "filter")
 }
+
+// An update's context carries the object as it was, so a Shaper can tell which
+// entry of a list moved, which the merge patch replaces whole.
+func TestAnUpdateCarriesTheOldObject(t *testing.T) {
+	creds := object(secretGVK, "shop", "creds", time.Now().Add(-time.Hour),
+		map[string]interface{}{"data": map[string]interface{}{"password": "c3RhcnQ="}})
+	f := newFixture(t, Options{}, creds)
+	r := &recorder{}
+	tr := secretTrigger("on-secret", "shop", r)
+	tr.Filter = `(context.old.metadata.labels.v & "1") != _|_`
+	require.NoError(t, f.engine.Sync(Owner{Kind: "Application", Namespace: "shop", Name: "shop"}, []Trigger{tr}))
+	require.Eventually(t, func() bool {
+		w := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: secretResource}]
+		return w != nil && w.informer.HasSynced()
+	}, wait, tick)
+	v1 := creds.DeepCopy()
+	v1.SetLabels(map[string]string{"v": "1"})
+	f.update(v1)
+	v2 := v1.DeepCopy()
+	v2.SetLabels(map[string]string{"v": "2"})
+	f.update(v2)
+	require.Eventually(t, func() bool { return r.count() == 1 }, wait, tick)
+	require.Equal(t, "2", r.last().Context["data"].(*unstructured.Unstructured).GetLabels()["v"])
+
+	res, err := Evaluate(context.Background(), tr, Input{Resource: &ResourceInput{Type: rwtypes.EventTypeUpdate,
+		Old: v1.Object, New: v2.Object}})
+	require.NoError(t, err)
+	require.True(t, res.Fires)
+	res, err = Evaluate(context.Background(), tr, Input{Resource: &ResourceInput{Type: rwtypes.EventTypeCreate, New: v2.Object}})
+	require.NoError(t, err)
+	require.False(t, res.Fires, "a create has no old object")
+}

@@ -79,7 +79,7 @@ type sharedWatch struct {
 // subscription to a (cluster, resource) and stopping it after the last goes.
 type watchPool struct {
 	opts    *Options
-	deliver func(s *subscription, typ rwtypes.EventType, obj metav1.Object, changed map[string]interface{})
+	deliver func(s *subscription, typ rwtypes.EventType, obj, old metav1.Object, changed map[string]interface{})
 	// notify is told of a subscription whose Waiting changed.
 	notify func(s *subscription)
 	logger *logrus.Entry
@@ -91,7 +91,7 @@ type watchPool struct {
 	pending map[*subscription]string
 }
 
-func newWatchPool(opts *Options, deliver func(*subscription, rwtypes.EventType, metav1.Object, map[string]interface{})) *watchPool {
+func newWatchPool(opts *Options, deliver func(*subscription, rwtypes.EventType, metav1.Object, metav1.Object, map[string]interface{})) *watchPool {
 	return &watchPool{
 		opts:    opts,
 		deliver: deliver,
@@ -308,7 +308,7 @@ func (p *watchPool) run(w *sharedWatch) {
 func (p *watchPool) handler(w *sharedWatch) cache.ResourceEventHandlerFuncs {
 	return cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
-			p.dispatch(w, rwtypes.EventTypeCreate, obj, nil)
+			p.dispatch(w, rwtypes.EventTypeCreate, obj, nil, nil)
 		},
 		UpdateFunc: func(old, new interface{}) {
 			oldMeta, oldOK := utils.GetObjectMetaData(old)
@@ -320,17 +320,17 @@ func (p *watchPool) handler(w *sharedWatch) cache.ResourceEventHandlerFuncs {
 			if err != nil {
 				p.logger.Errorf("cannot compute changed fields for an update of %s, handling it without: %s", w.key.gvr, err)
 			}
-			p.dispatch(w, rwtypes.EventTypeUpdate, new, changed)
+			p.dispatch(w, rwtypes.EventTypeUpdate, new, oldMeta, changed)
 		},
 		DeleteFunc: func(obj interface{}) {
-			p.dispatch(w, rwtypes.EventTypeDelete, obj, nil)
+			p.dispatch(w, rwtypes.EventTypeDelete, obj, nil, nil)
 		},
 	}
 }
 
 // dispatch hands an event to the subscriptions that want it: those on its
 // namespace and those on every namespace, then by name, labels and event type.
-func (p *watchPool) dispatch(w *sharedWatch, typ rwtypes.EventType, obj interface{}, changed map[string]interface{}) {
+func (p *watchPool) dispatch(w *sharedWatch, typ rwtypes.EventType, obj interface{}, old metav1.Object, changed map[string]interface{}) {
 	m, ok := utils.GetObjectMetaData(obj)
 	if !ok {
 		return
@@ -349,7 +349,7 @@ func (p *watchPool) dispatch(w *sharedWatch, typ rwtypes.EventType, obj interfac
 	}
 	p.mu.Unlock()
 	for _, s := range matched {
-		p.deliver(s, typ, m, changed)
+		p.deliver(s, typ, m, old, changed)
 	}
 }
 
