@@ -46,7 +46,7 @@ func TestAStoppedTriggerDropsWhatWasQueued(t *testing.T) {
 	f.engine.Remove(o)
 
 	// A firing queued before the removal reaches fire after it.
-	f.engine.fire(context.Background(), tr, ownerContext("application", "running", nil))
+	f.engine.fire(context.Background(), &firing{t: tr, ctx: ownerContext("application", "running", nil)})
 	time.Sleep(100 * time.Millisecond)
 	require.Zero(t, r.count())
 }
@@ -59,7 +59,7 @@ func TestAReplacedTriggerDropsWhatWasQueued(t *testing.T) {
 	old := f.engine.triggerOf(o, "on-phase")
 	require.NoError(t, f.engine.Sync(o, []Trigger{ownerTrigger("on-phase", []string{"deleting"}, r)}))
 
-	f.engine.fire(context.Background(), old, ownerContext("application", "running", nil))
+	f.engine.fire(context.Background(), &firing{t: old, ctx: ownerContext("application", "running", nil)})
 	time.Sleep(100 * time.Millisecond)
 	require.Zero(t, r.count())
 }

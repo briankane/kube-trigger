@@ -121,6 +121,10 @@ func (t *trigger) setObserved(data map[string]interface{}) {
 type firing struct {
 	t   *trigger
 	ctx map[string]interface{}
+	// debounce is the object a watch event is about, when its trigger is
+	// debounced after its Shaper decides; shaped is set once it has.
+	debounce string
+	shaped   bool
 }
 
 // New makes an engine; it watches nothing until Start.
@@ -302,19 +306,30 @@ func Check(t Trigger) error {
 // an output the Shaper gives.
 func shapeAndMatch(ctx context.Context, shape Shaper, f *compiledFilter, c map[string]interface{},
 	observe func(map[string]interface{})) (bool, error) {
-	if shape != nil {
-		s, err := shape.Shape(ctx, c)
-		if err != nil {
-			return false, fmt.Errorf("source: %w", err)
-		}
-		if s.Output != nil {
-			c["output"] = s.Output
-			observe(s.Output)
-		}
-		if !s.Fire {
-			return false, nil
-		}
+	if fires, err := shapeEvent(ctx, shape, c, observe); err != nil || !fires {
+		return false, err
 	}
+	return matchEvent(ctx, f, c)
+}
+
+// shapeEvent runs a source's Shaper over c, if it has one, and says whether
+// the event fires.
+func shapeEvent(ctx context.Context, shape Shaper, c map[string]interface{}, observe func(map[string]interface{})) (bool, error) {
+	if shape == nil {
+		return true, nil
+	}
+	s, err := shape.Shape(ctx, c)
+	if err != nil {
+		return false, fmt.Errorf("source: %w", err)
+	}
+	if s.Output != nil {
+		c["output"] = s.Output
+		observe(s.Output)
+	}
+	return s.Fire, nil
+}
+
+func matchEvent(ctx context.Context, f *compiledFilter, c map[string]interface{}) (bool, error) {
 	kept, err := f.match(ctx, c)
 	if err != nil {
 		return false, fmt.Errorf("filter: %w", err)
@@ -431,23 +446,40 @@ func (e *Engine) fromWatch(s *subscription, typ rwtypes.EventType, obj metav1.Ob
 	c := watchContext(typ, s.cluster, obj, changed)
 	t := s.t
 	t.mu.Lock()
-	window := t.spec.Debounce
+	window, shaped := t.spec.Debounce, t.spec.Shape != nil
+	t.mu.Unlock()
 	if window <= 0 {
-		t.mu.Unlock()
 		e.enqueue(&firing{t: t, ctx: c})
 		return
 	}
 	key := s.cluster + "/" + obj.GetNamespace() + "/" + obj.GetName()
+	if shaped {
+		// The Shaper decides each event first; only those it fires are
+		// debounced, so a later one it drops cannot replace them.
+		e.enqueue(&firing{t: t, ctx: c, debounce: key})
+		return
+	}
+	e.debounceFiring(&firing{t: t, ctx: c}, key)
+}
+
+// debounceFiring queues f once no later event about the same object has come
+// for the trigger's debounce window.
+func (e *Engine) debounceFiring(f *firing, key string) {
+	t := f.t
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		return
+	}
 	if timer, ok := t.debounce[key]; ok {
 		timer.Stop()
 	}
-	t.debounce[key] = time.AfterFunc(window, func() {
+	t.debounce[key] = time.AfterFunc(t.spec.Debounce, func() {
 		t.mu.Lock()
 		delete(t.debounce, key)
 		t.mu.Unlock()
-		e.enqueue(&firing{t: t, ctx: c})
+		e.enqueue(f)
 	})
-	t.mu.Unlock()
 }
 
 // Emit hands o's triggers with an owner source of this kind an event, such as
@@ -497,24 +529,35 @@ func (e *Engine) dispatchNext(ctx context.Context, q workqueue.TypedInterface[*f
 		return false
 	}
 	defer q.Done(f)
-	e.fire(ctx, f.t, f.ctx)
+	e.fire(ctx, f)
 	return true
 }
 
 // fire runs t's filter over an event and, if it passes, hands the action to
 // the executor.
-func (e *Engine) fire(ctx context.Context, t *trigger, c map[string]interface{}) {
+func (e *Engine) fire(ctx context.Context, fi *firing) {
+	t, c := fi.t, fi.ctx
 	t.mu.Lock()
 	spec, f, stopped := t.spec, t.filter, t.stopped
 	t.mu.Unlock()
 	if stopped {
 		return
 	}
-	kept, err := shapeAndMatch(ctx, spec.Shape, f, c, func(out map[string]interface{}) {
-		if t.observe(out) {
-			e.changed(t.owner)
+	kept, err := true, error(nil)
+	if !fi.shaped {
+		kept, err = shapeEvent(ctx, spec.Shape, c, func(out map[string]interface{}) {
+			if t.observe(out) {
+				e.changed(t.owner)
+			}
+		})
+		if kept && err == nil && fi.debounce != "" {
+			e.debounceFiring(&firing{t: t, ctx: c, shaped: true}, fi.debounce)
+			return
 		}
-	})
+	}
+	if kept && err == nil {
+		kept, err = matchEvent(ctx, f, c)
+	}
 	if err != nil {
 		e.logger.Errorf("trigger %s of %s: %s", t.name, t.owner, err)
 	}

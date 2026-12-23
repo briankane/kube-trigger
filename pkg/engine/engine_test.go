@@ -665,3 +665,35 @@ func TestANewSourceDoesNotFireOnTheOldOnesRecord(t *testing.T) {
 	require.Eventually(t, func() bool { return other.polls() >= 3 }, 2*time.Second, 5*time.Millisecond)
 	require.Zero(t, r.count())
 }
+
+// A Shaper decides each event of a burst, so one that fires is not lost to a
+// later one that does not, such as a status write after a spec change.
+func TestDebounceKeepsTheLastEventTheShaperFires(t *testing.T) {
+	cm := object(configMapGVK, "shop", "settings", time.Now().Add(-time.Hour), nil)
+	f := newFixture(t, Options{}, cm)
+	r := &recorder{}
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{{
+		Name: "on-spec", Action: r, Debounce: 200 * time.Millisecond,
+		Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "ConfigMap", Namespace: "shop",
+			Events: []rwtypes.EventType{rwtypes.EventTypeUpdate}}},
+		Shape: shapeFunc(func(c map[string]interface{}) (Shaped, error) {
+			n := c["data"].(*unstructured.Unstructured).Object["data"].(map[string]interface{})["n"]
+			return Shaped{Fire: n != "status", Output: map[string]interface{}{"n": n}}, nil
+		}),
+	}}))
+	require.Eventually(t, func() bool {
+		w := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: configMapGVR}]
+		return w != nil && w.informer.HasSynced()
+	}, wait, tick)
+	for _, n := range []string{"spec", "status"} {
+		u := cm.DeepCopy()
+		u.Object["data"] = map[string]interface{}{"n": n}
+		f.update(u)
+	}
+	require.Eventually(t, func() bool { return r.count() == 1 }, wait, tick)
+	time.Sleep(400 * time.Millisecond)
+	require.Equal(t, 1, r.count())
+	require.Equal(t, map[string]interface{}{"n": "spec"}, r.last().Context["output"], "it fires with the event that fired")
+	require.Equal(t, map[string]interface{}{"n": "status"}, f.engine.Status(o)[0].Observed, "and records the last output")
+}
