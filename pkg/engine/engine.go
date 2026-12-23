@@ -156,6 +156,7 @@ func New(opts Options) (*Engine, error) {
 		e.queues = append(e.queues, workqueue.NewTyped[*firing]())
 	}
 	e.pool = newWatchPool(&e.opts, e.fromWatch)
+	e.pool.notify = func(s *subscription) { e.changed(s.t.owner) }
 	e.polls = newPollPool(logrus.WithField("engine", "poll-pool"), e.fromPoll, e.changed)
 	return e, nil
 }

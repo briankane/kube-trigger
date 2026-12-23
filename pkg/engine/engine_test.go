@@ -23,10 +23,12 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -34,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	rwtypes "github.com/kubevela/kube-trigger/pkg/source/builtin/k8sresourcewatcher/types"
 )
@@ -696,4 +699,28 @@ func TestDebounceKeepsTheLastEventTheShaperFires(t *testing.T) {
 	require.Equal(t, 1, r.count())
 	require.Equal(t, map[string]interface{}{"n": "spec"}, r.last().Context["output"], "it fires with the event that fired")
 	require.Equal(t, map[string]interface{}{"n": "status"}, f.engine.Status(o)[0].Observed, "and records the last output")
+}
+
+// A watch the engine is refused, such as a kind its RBAC does not cover,
+// is the trigger's Waiting until a list succeeds.
+func TestARefusedWatchIsWaiting(t *testing.T) {
+	f := newFixture(t, Options{})
+	var forbidden atomic.Bool
+	forbidden.Store(true)
+	f.cli.PrependReactor("list", "configmaps", func(clienttesting.Action) (bool, runtime.Object, error) {
+		if forbidden.Load() {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, "", errors.New("no RBAC"))
+		}
+		return false, nil, nil
+	})
+	o := Owner{Kind: "Application", Namespace: "shop", Name: "shop"}
+	require.NoError(t, f.engine.Sync(o, []Trigger{{
+		Name: "on-settings", Action: &recorder{},
+		Source: Source{Resource: &ResourceSource{APIVersion: "v1", Kind: "ConfigMap", Namespace: "shop"}},
+	}}))
+	require.Eventually(t, func() bool {
+		return strings.Contains(f.engine.Status(o)[0].Waiting, "forbidden")
+	}, wait, tick)
+	forbidden.Store(false)
+	require.Eventually(t, func() bool { return f.engine.Status(o)[0].Waiting == "" }, 10*time.Second, tick, "cleared once a list succeeds")
 }

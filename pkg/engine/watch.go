@@ -70,6 +70,9 @@ type sharedWatch struct {
 	cancel   context.CancelFunc
 	byNS     map[string]map[*subscription]struct{}
 	count    int
+	// failing is why the watch's last list failed, such as RBAC refusing it;
+	// empty once one succeeds.
+	failing string
 }
 
 // watchPool shares informers between subscriptions, starting one on the first
@@ -77,7 +80,9 @@ type sharedWatch struct {
 type watchPool struct {
 	opts    *Options
 	deliver func(s *subscription, typ rwtypes.EventType, obj metav1.Object, changed map[string]interface{})
-	logger  *logrus.Entry
+	// notify is told of a subscription whose Waiting changed.
+	notify func(s *subscription)
+	logger *logrus.Entry
 
 	mu      sync.Mutex
 	ctx     context.Context
@@ -164,7 +169,42 @@ func (p *watchPool) unsubscribe(s *subscription) {
 func (p *watchPool) waiting(s *subscription) string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.pending[s]
+	if why := p.pending[s]; why != "" {
+		return why
+	}
+	if s.key != nil {
+		if w := p.watches[*s.key]; w != nil && w.failing != "" {
+			return fmt.Sprintf("cannot watch %s in cluster %s: %s", w.key.gvr.Resource, w.key.cluster, w.failing)
+		}
+	}
+	return ""
+}
+
+// listed records the result of one of w's lists, and tells its subscriptions
+// when that changes what they wait on.
+func (p *watchPool) listed(w *sharedWatch, err error) {
+	failing := ""
+	if err != nil {
+		failing = err.Error()
+	}
+	p.mu.Lock()
+	if w.failing == failing {
+		p.mu.Unlock()
+		return
+	}
+	w.failing = failing
+	var subs []*subscription
+	for _, ns := range w.byNS {
+		for s := range ns {
+			subs = append(subs, s)
+		}
+	}
+	p.mu.Unlock()
+	if p.notify != nil {
+		for _, s := range subs {
+			p.notify(s)
+		}
+	}
 }
 
 func (p *watchPool) retryPending() {
@@ -230,12 +270,15 @@ func (p *watchPool) newWatch(key watchKey) (*sharedWatch, error) {
 		return nil, err
 	}
 	res := cli.Resource(key.gvr).Namespace(p.opts.Namespace)
+	w := &sharedWatch{key: key, byNS: map[string]map[*subscription]struct{}{}}
 	clusterCtx := func(ctx context.Context) context.Context { return multicluster.WithCluster(ctx, key.cluster) }
 	// The wrapper tells the informer whether the client can stream the
 	// initial list over a watch, so it falls back to a list when it cannot.
 	lw := cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, o metav1.ListOptions) (runtime.Object, error) {
-			return res.List(clusterCtx(ctx), o)
+			list, err := res.List(clusterCtx(ctx), o)
+			p.listed(w, err)
+			return list, err
 		},
 		WatchFuncWithContext: func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			return res.Watch(clusterCtx(ctx), o)
@@ -245,7 +288,7 @@ func (p *watchPool) newWatch(key watchKey) (*sharedWatch, error) {
 	if err := inf.SetTransform(cacheTransform(key.gvr, p.opts.KeepSecretData)); err != nil {
 		return nil, err
 	}
-	w := &sharedWatch{key: key, informer: inf, byNS: map[string]map[*subscription]struct{}{}}
+	w.informer = inf
 	if _, err := inf.AddEventHandler(p.handler(w)); err != nil {
 		return nil, err
 	}
