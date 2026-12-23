@@ -145,6 +145,10 @@ type ResourceSource struct {
 	// Events to fire on; empty is create, update and delete.
 	Events   []rwtypes.EventType
 	Clusters []string
+	// Changes passes an update on only when it changes one of these paths,
+	// such as data or status.status, so a busy object's other writes cost
+	// nothing. Empty passes every update.
+	Changes []string
 }
 
 // ScheduleSource fires on a cron schedule.

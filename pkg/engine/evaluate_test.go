@@ -26,6 +26,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 
 	rwtypes "github.com/kubevela/kube-trigger/pkg/source/builtin/k8sresourcewatcher/types"
 )
@@ -275,4 +276,53 @@ func TestAnUpdateCarriesTheOldObject(t *testing.T) {
 	res, err = Evaluate(context.Background(), tr, Input{Resource: &ResourceInput{Type: rwtypes.EventTypeCreate, New: v2.Object}})
 	require.NoError(t, err)
 	require.False(t, res.Fires, "a create has no old object")
+}
+
+// A watch naming the paths it cares about passes on an update only when the
+// update changes one of them, before any filter or Shaper runs.
+func TestAWatchPassesOnlyTheChangesItNames(t *testing.T) {
+	creds := object(secretGVK, "shop", "creds", time.Now().Add(-time.Hour),
+		map[string]interface{}{"data": map[string]interface{}{"password": "c3RhcnQ="}})
+	f := newFixture(t, Options{}, creds)
+	r := &recorder{}
+	tr := secretTrigger("on-secret", "shop", r)
+	tr.Source.Resource.Changes = []string{"data", "metadata.labels.tier"}
+	require.NoError(t, f.engine.Sync(Owner{Kind: "Application", Namespace: "shop", Name: "shop"}, []Trigger{tr}))
+	require.Eventually(t, func() bool {
+		w := f.engine.pool.watches[watchKey{cluster: localCluster, gvr: secretResource}]
+		return w != nil && w.informer.HasSynced()
+	}, wait, tick)
+	labelled := creds.DeepCopy()
+	labelled.SetLabels(map[string]string{"team": "a"})
+	f.update(labelled)
+	tiered := labelled.DeepCopy()
+	tiered.SetLabels(map[string]string{"team": "a", "tier": "1"})
+	f.update(tiered)
+	require.Eventually(t, func() bool { return r.count() == 1 }, wait, tick)
+	require.Never(t, func() bool { return r.count() > 1 }, 200*time.Millisecond, tick)
+
+	res, err := Evaluate(context.Background(), tr, Input{Resource: &ResourceInput{Type: rwtypes.EventTypeUpdate,
+		Old: creds.Object, New: labelled.Object}})
+	require.NoError(t, err)
+	require.Contains(t, res.Skipped, "changes none of data, metadata.labels.tier")
+	rotated := creds.DeepCopy()
+	rotated.Object["data"] = map[string]interface{}{"password": "bmV3"}
+	res, err = Evaluate(context.Background(), tr, Input{Resource: &ResourceInput{Type: rwtypes.EventTypeUpdate,
+		Old: creds.Object, New: rotated.Object}})
+	require.NoError(t, err)
+	require.True(t, res.Fires)
+	res, err = Evaluate(context.Background(), tr, Input{Resource: &ResourceInput{Type: rwtypes.EventTypeCreate, New: creds.Object}})
+	require.NoError(t, err)
+	require.True(t, res.Fires, "a create is not an update")
+
+	require.True(t, touches([]string{"metadata.labels.tier"}, rwtypes.EventTypeUpdate,
+		map[string]interface{}{"metadata": map[string]interface{}{"labels": map[string]interface{}{"tier": nil}}}), "a removal is a change")
+	require.True(t, touches([]string{"status.services"}, rwtypes.EventTypeUpdate,
+		map[string]interface{}{"status": nil}), "below a removed parent")
+	require.False(t, touches([]string{"status.status"}, rwtypes.EventTypeUpdate,
+		map[string]interface{}{"status": map[string]interface{}{"workflow": map[string]interface{}{}}}))
+
+	src, err := ParseSource(SourceTypeResourceWatcher, &runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"Secret","changes":["data"]}`)})
+	require.NoError(t, err)
+	require.Equal(t, []string{"data"}, src.Resource.Changes)
 }

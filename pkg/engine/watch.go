@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -339,7 +340,7 @@ func (p *watchPool) dispatch(w *sharedWatch, typ rwtypes.EventType, obj interfac
 	var matched []*subscription
 	for _, ns := range []string{m.GetNamespace(), ""} {
 		for s := range w.byNS[ns] {
-			if s.matches(typ, m) {
+			if s.matches(typ, m) && touches(s.src.Changes, typ, changed) {
 				matched = append(matched, s)
 			}
 		}
@@ -351,6 +352,38 @@ func (p *watchPool) dispatch(w *sharedWatch, typ rwtypes.EventType, obj interfac
 	for _, s := range matched {
 		p.deliver(s, typ, m, old, changed)
 	}
+}
+
+// touches is whether an event passes a watch's Changes: any create or delete,
+// and an update whose merge patch has one of the paths. An update with no
+// patch, one that could not be computed, passes.
+func touches(paths []string, typ rwtypes.EventType, changed map[string]interface{}) bool {
+	if len(paths) == 0 || typ != rwtypes.EventTypeUpdate || changed == nil {
+		return true
+	}
+	for _, p := range paths {
+		if patchHas(changed, strings.Split(p, ".")) {
+			return true
+		}
+	}
+	return false
+}
+
+// patchHas is whether a merge patch sets or removes the path, a removal being
+// a null; a path below a value the patch replaces whole counts as changed.
+func patchHas(patch map[string]interface{}, path []string) bool {
+	v, ok := patch[path[0]]
+	if !ok {
+		return false
+	}
+	if len(path) == 1 {
+		return true
+	}
+	m, isMap := v.(map[string]interface{})
+	if !isMap {
+		return true
+	}
+	return patchHas(m, path[1:])
 }
 
 func (s *subscription) matches(typ rwtypes.EventType, m metav1.Object) bool {

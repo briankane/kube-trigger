@@ -30,7 +30,8 @@ import (
 // resourceProperties are a resource-watcher's properties as written.
 type resourceProperties struct {
 	rwtypes.Config `json:",inline"`
-	Name           string `json:"name,omitempty"`
+	Name           string   `json:"name,omitempty"`
+	Changes        []string `json:"changes,omitempty"`
 }
 
 // scheduleProperties are a cronjob's properties as written.
@@ -66,6 +67,7 @@ func ParseSource(typ string, properties *runtime.RawExtension) (Source, error) {
 			MatchingLabels: p.MatchingLabels,
 			Events:         p.Events,
 			Clusters:       p.Clusters,
+			Changes:        p.Changes,
 		}}, nil
 	case SourceTypeCron:
 		p := scheduleProperties{}

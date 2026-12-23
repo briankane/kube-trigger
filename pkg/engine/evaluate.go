@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -207,6 +208,9 @@ func evaluateResource(t Trigger, src ResourceSource, in ResourceInput, keepSecre
 	}
 	if !s.matches(in.Type, obj) {
 		return Evaluation{Skipped: "the source's name, labels or events leave it out"}, nil
+	}
+	if !touches(src.Changes, in.Type, changed) {
+		return Evaluation{Skipped: "the update changes none of " + strings.Join(src.Changes, ", ")}, nil
 	}
 	var was metav1.Object
 	if in.Type == rwtypes.EventTypeUpdate {
