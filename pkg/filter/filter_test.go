@@ -163,3 +163,37 @@ func TestApplyFilterChangedToAValue(t *testing.T) {
 		})
 	}
 }
+
+func benchContext() map[string]interface{} {
+	return map[string]interface{}{
+		"event": map[string]interface{}{"type": "update"},
+		"data": map[string]interface{}{"apiVersion": "v1", "kind": "ConfigMap",
+			"metadata": map[string]interface{}{"name": "settings", "namespace": "shop", "labels": map[string]interface{}{"app": "shop"}},
+			"data":     map[string]interface{}{"mode": "on", "level": "3"}},
+		"changed": map[string]interface{}{"data": map[string]interface{}{"mode": "on"}},
+	}
+}
+
+func BenchmarkApplyFilter(b *testing.B) {
+	c := benchContext()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := ApplyFilter(context.Background(), c, `context.data.data.mode == "on"`); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkCompiledFilter(b *testing.B) {
+	c := benchContext()
+	f, err := Compile(`context.data.data.mode == "on"`)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := f.Apply(context.Background(), c); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
