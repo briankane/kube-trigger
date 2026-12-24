@@ -327,6 +327,11 @@ func shapeEvent(ctx context.Context, shape Shaper, c map[string]interface{}, obs
 		c["output"] = s.Output
 		observe(s.Output)
 	}
+	if s.Hide {
+		delete(c, "data")
+		delete(c, "old")
+		delete(c, "changed")
+	}
 	return s.Fire, nil
 }
 

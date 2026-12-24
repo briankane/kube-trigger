@@ -326,3 +326,23 @@ func TestAWatchPassesOnlyTheChangesItNames(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"data"}, src.Resource.Changes)
 }
+
+// A Shaper that hides the object leaves the filter and the action only its
+// output.
+func TestAShaperMayHideTheObject(t *testing.T) {
+	creds := object(secretGVK, "shop", "creds", time.Now().Add(-time.Hour),
+		map[string]interface{}{"data": map[string]interface{}{"password": "c3RhcnQ="}})
+	tr := secretTrigger("on-secret", "shop", &recorder{})
+	tr.Shape = shapeFunc(func(c map[string]interface{}) (Shaped, error) {
+		return Shaped{Fire: true, Hide: true, Output: map[string]interface{}{"name": "creds"}}, nil
+	})
+	tr.Filter = `context.data == _|_ && context.old == _|_ && context.changed == _|_ && (context.output.name & "creds") != _|_`
+	v2 := creds.DeepCopy()
+	v2.SetLabels(map[string]string{"v": "2"})
+	res, err := Evaluate(context.Background(), tr, Input{Resource: &ResourceInput{Type: rwtypes.EventTypeUpdate,
+		Old: creds.Object, New: v2.Object}})
+	require.NoError(t, err)
+	require.True(t, res.Fires)
+	require.NotContains(t, res.Context, "data")
+	require.NotContains(t, res.Context, "old")
+}

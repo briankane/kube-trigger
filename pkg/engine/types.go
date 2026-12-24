@@ -191,6 +191,9 @@ type Shaped struct {
 	// Output, when set, is the event's context.output and the trigger's
 	// Observed, whether it fires or not.
 	Output map[string]interface{}
+	// Hide leaves the filter and the action only the output: the object the
+	// event is about, its old copy and what changed are dropped.
+	Hide bool
 }
 
 // Action runs when a trigger fires. Run is called from the executor, so it
