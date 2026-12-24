@@ -4,7 +4,6 @@ go 1.27.1
 
 require (
 	cuelang.org/go v0.14.1
-	github.com/crossplane/crossplane-runtime v0.19.2
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/google/go-cmp v0.7.0
 	github.com/kubevela/pkg v1.11.1-0.20261008070215-80dd3658496b
@@ -68,7 +67,6 @@ require (
 	github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus v1.1.0 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.3 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.29.0 // indirect
-	github.com/imdario/mergo v0.3.16 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/jellydator/ttlcache/v3 v3.0.1 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
