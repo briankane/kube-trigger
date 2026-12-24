@@ -673,7 +673,7 @@ func (j *job) AllowConcurrency() bool { return j.concurrency == ConcurrencyAllow
 // compiledFilter is a trigger's filter, parsed once at Sync.
 type compiledFilter struct {
 	cel *expression.Filter
-	cue string
+	cue *filter.Filter
 }
 
 func compileFilter(expr string) (*compiledFilter, error) {
@@ -687,18 +687,19 @@ func compileFilter(expr string) (*compiledFilter, error) {
 	if isCEL {
 		return &compiledFilter{cel: cel}, nil
 	}
-	if _, err := filter.BuildFilterTemplate(expr); err != nil {
+	f, err := filter.Compile(expr)
+	if err != nil {
 		return nil, err
 	}
-	return &compiledFilter{cue: expr}, nil
+	return &compiledFilter{cue: f}, nil
 }
 
 func (f *compiledFilter) match(ctx context.Context, c map[string]interface{}) (bool, error) {
 	switch {
 	case f.cel != nil:
 		return f.cel.Eval(ctx, c)
-	case f.cue != "":
-		return filter.ApplyFilter(ctx, c, f.cue)
+	case f.cue != nil:
+		return f.cue.Apply(ctx, c)
 	default:
 		return true, nil
 	}

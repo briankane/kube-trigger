@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"cuelang.org/go/cue"
 	"cuelang.org/go/cue/ast"
@@ -31,15 +32,63 @@ import (
 	"github.com/kubevela/pkg/cue/cuex"
 )
 
-// ApplyFilter applies the given filter to an object.
+// ApplyFilter applies the given filter to an object, compiling it for this one
+// call; a filter run on every event is compiled once with Compile.
 func ApplyFilter(ctx context.Context, contextData map[string]interface{}, filter string) (bool, error) {
-	template, err := BuildFilterTemplate(filter)
+	f, err := Compile(filter)
 	if err != nil {
 		return false, err
 	}
-	filterVal, err := cuex.CompileStringWithOptions(ctx, template, cuex.WithExtraData("context", contextData))
+	return f.Apply(ctx, contextData)
+}
+
+// rebuildEvery is how many events a compiled filter serves before it is built
+// again, since its CUE context keeps every field name it has seen.
+const rebuildEvery = 1000
+
+// Filter is a CUE filter compiled once, which each event's context is filled
+// into. It is safe for concurrent use.
+type Filter struct {
+	template string
+	// calls is whether the filter imports a package, whose calls are resolved
+	// for each event.
+	calls bool
+
+	mu    sync.Mutex
+	value cue.Value
+	built bool
+	used  int
+}
+
+// Compile parses a CUE filter. It is built on first use.
+func Compile(filter string) (*Filter, error) {
+	template, err := BuildFilterTemplate(filter)
 	if err != nil {
-		return false, err
+		return nil, err
+	}
+	// Declared, so the context is filled into the built value rather than
+	// exported to CUE text and parsed back.
+	return &Filter{template: template + "\ncontext: _\n", calls: strings.Contains(template, "import")}, nil
+}
+
+// Apply runs the filter over one event's context.
+func (f *Filter) Apply(ctx context.Context, contextData map[string]interface{}) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.built || f.used >= rebuildEvery {
+		v, err := cuex.CompileStringWithOptions(ctx, f.template, cuex.DisableResolveProviderFunctions{})
+		if err != nil {
+			return false, err
+		}
+		f.value, f.built, f.used = v, true, 0
+	}
+	f.used++
+	filterVal := f.value.FillPath(cue.ParsePath("context"), contextData)
+	if f.calls {
+		var err error
+		if filterVal, err = cuex.DefaultCompiler.Get().Resolve(ctx, filterVal); err != nil {
+			return false, err
+		}
 	}
 	if filterVal.Err() != nil {
 		return false, filterVal.Err()
